@@ -20,7 +20,7 @@
 #define ARC_PATH_MAX PATH_MAX
 #endif
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
-static size_t get_module_base(pid_t pid, char* name)
+size_t gyro_module_base(pid_t pid, char* name)
 {
 	struct task_struct* task;
 	struct mm_struct* mm;
@@ -57,7 +57,7 @@ static size_t get_module_base(pid_t pid, char* name)
 	return count;
 }
 #else
-uintptr_t get_module_base(pid_t pid, const char *name)
+uintptr_t gyro_module_base(pid_t pid, const char *name)
 {
     struct task_struct *task;
     struct mm_struct *mm;
@@ -70,7 +70,7 @@ uintptr_t get_module_base(pid_t pid, const char *name)
         return 0;
     }
 
-    mm = task->mm;
+    mm = get_task_mm(task);
     if (!mm) {
         return 0;
     }
@@ -90,11 +90,11 @@ uintptr_t get_module_base(pid_t pid, const char *name)
 }
 #endif
 
-pid_t get_process_pid(char *comm)
+pid_t gyro_find_pid(char *comm)
 {
 	struct task_struct *task;
 	for_each_process(task) {
-		if (task->comm == comm) {
+		if (strncmp(task->comm, comm, TASK_COMM_LEN) == 0) {
 			return task->pid;
 		}
 	}

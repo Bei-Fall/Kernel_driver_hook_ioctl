@@ -13,8 +13,13 @@
 #include <asm/page.h>
 #include <asm/pgtable.h>
 
+// ============================================================================
+// 物理地址翻译 + ioremap 读写 (多页循环), 全部 gyro_* 伪装命名
+// 与 paradise_gyro 方案同思路: 纯页表遍历, 不使用会睡眠的 mmap_lock 接口
+// ============================================================================
+
 #if(LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 61))
-phys_addr_t translate_linear_address(struct mm_struct* mm, uintptr_t va) {
+static phys_addr_t gyro_walk_pa(struct mm_struct* mm, uintptr_t va) {
 
 	pgd_t *pgd;
 	p4d_t *p4d;
@@ -56,12 +61,12 @@ phys_addr_t translate_linear_address(struct mm_struct* mm, uintptr_t va) {
 	return page_addr + page_offset;
 }
 #else
-phys_addr_t translate_linear_address(struct mm_struct* mm, uintptr_t va) {
+static phys_addr_t gyro_walk_pa(struct mm_struct* mm, uintptr_t va) {
 
 	pgd_t *pgd;
 	pmd_t *pmd;
 	pte_t *pte;
-	pud_t *pud;tools/bazel run --config=fast --config=stamp --lto=thin //common:kernel_aarch64_dist -- --dist_dir=dist
+	pud_t *pud;
 
 	phys_addr_t page_addr;
 	uintptr_t page_offset;
@@ -95,24 +100,24 @@ phys_addr_t translate_linear_address(struct mm_struct* mm, uintptr_t va) {
 #endif
 
 #ifdef ARCH_HAS_VALID_PHYS_ADDR_RANGE
-static size_t get_high_memory(void)
+static size_t gyro_high_mem(void)
 {
 	struct sysinfo meminfo;
 	si_meminfo(&meminfo);
 	return (meminfo.totalram * (meminfo.mem_unit / 1024)) << PAGE_SHIFT;
 }
-#define valid_phys_addr_range(addr, count) (addr + count <= get_high_memory())
+#define gyro_valid_phys(addr, count) (addr + count <= gyro_high_mem())
 #else
-#define valid_phys_addr_range(addr, count) true
+#define gyro_valid_phys(addr, count) true
 #endif
 
-size_t read_physical_address(phys_addr_t pa, void* buffer, size_t size) {
+static size_t gyro_pa_read(phys_addr_t pa, void* buffer, size_t size) {
 	void* mapped;
 
 	if (!pfn_valid(__phys_to_pfn(pa))) {
 		return 0;
 	}
-	if (!valid_phys_addr_range(pa, size)) {
+	if (!gyro_valid_phys(pa, size)) {
 		return 0;
 	}
 	mapped = ioremap_cache(pa, size);
@@ -127,13 +132,13 @@ size_t read_physical_address(phys_addr_t pa, void* buffer, size_t size) {
 	return size;
 }
 
-size_t write_physical_address(phys_addr_t pa, void* buffer, size_t size) {
+static size_t gyro_pa_write(phys_addr_t pa, void* buffer, size_t size) {
 	void* mapped;
 
 	if (!pfn_valid(__phys_to_pfn(pa))) {
 		return 0;
 	}
-	if (!valid_phys_addr_range(pa, size)) {
+	if (!gyro_valid_phys(pa, size)) {
 		return 0;
 	}
 	mapped = ioremap_cache(pa, size);
@@ -148,7 +153,7 @@ size_t write_physical_address(phys_addr_t pa, void* buffer, size_t size) {
 	return size;
 }
 
-bool read_process_memory(pid_t pid, uintptr_t addr, void* buffer, size_t size)
+bool gyro_read_mem(pid_t pid, uintptr_t addr, void* buffer, size_t size)
 {
 	struct task_struct* task;
 	struct mm_struct* mm;
@@ -165,14 +170,13 @@ bool read_process_memory(pid_t pid, uintptr_t addr, void* buffer, size_t size)
 		return false;
 	}
 	while (size > 0) {
-		pa = translate_linear_address(mm, addr);
+		pa = gyro_walk_pa(mm, addr);
 		max = min(PAGE_SIZE - (addr & (PAGE_SIZE - 1)), min(size, PAGE_SIZE));
 		if (!pa) {
 			goto none_phy_addr;
 		}
-		
-		count = read_physical_address(pa, buffer, max);
-		//printk("[*]pid %d address = %llx  addr %lx   count %zu  size %zu",pid,pa,addr,count,size);
+
+		count = gyro_pa_read(pa, buffer, max);
 	none_phy_addr:
 		size -= max;
 		buffer += max;
@@ -182,7 +186,7 @@ bool read_process_memory(pid_t pid, uintptr_t addr, void* buffer, size_t size)
 	return count;
 }
 
-bool write_process_memory(pid_t pid, uintptr_t addr, void* buffer, size_t size)
+bool gyro_write_mem(pid_t pid, uintptr_t addr, void* buffer, size_t size)
 {
 	struct task_struct* task;
 	struct mm_struct* mm;
@@ -199,12 +203,12 @@ bool write_process_memory(pid_t pid, uintptr_t addr, void* buffer, size_t size)
 		return false;
 	}
 	while (size > 0) {
-		pa = translate_linear_address(mm, addr);
+		pa = gyro_walk_pa(mm, addr);
 		max = min(PAGE_SIZE - (addr & (PAGE_SIZE - 1)), min(size, PAGE_SIZE));
 		if (!pa) {
 			goto none_phy_addr;
 		}
-		count = write_physical_address(pa,buffer,max);
+		count = gyro_pa_write(pa,buffer,max);
 	none_phy_addr:
 		size -= max;
 		buffer += max;
